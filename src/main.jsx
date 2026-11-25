@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
-import { downloadReport, getCurrentUser, getDashboard, getPaperUsage, getPrintJobs, getReportSummary, loginAdmin, logoutAdmin, syncPrinters, createPrinter, updateCurrentUser } from './api'
+import { confirmPrintJobPaperSize, downloadReport, getCurrentUser, getDashboard, getPaperUsage, getPrintJobs, getReportSummary, loginAdmin, logoutAdmin, syncPrinters, createPrinter, updateCurrentUser } from './api'
+import { formatJobPrice, PaperPricingSettings, PrintCostTotals } from './pricing'
 
 const icons = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
@@ -48,6 +49,7 @@ function App() {
   const [lastUpdated, setLastUpdated] = useState('Just now')
   const [showNotifications, setShowNotifications] = useState(false)
   const [dashboardData, setDashboardData] = useState(null)
+  const [refreshVersion, setRefreshVersion] = useState(0)
   const [apiConnected, setApiConnected] = useState(false)
   const [user, setUser] = useState(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -82,7 +84,10 @@ function App() {
     if (user) loadDashboard()
   }, [user])
 
-  const refresh = () => loadDashboard()
+  const refresh = () => {
+    loadDashboard()
+    setRefreshVersion((version) => version + 1)
+  }
   const handleProfileUpdate = async (profile) => {
     const updatedUser = await updateCurrentUser(profile)
     setUser(updatedUser)
@@ -131,7 +136,7 @@ function App() {
         <div className="page-content">
           <section className="page-heading"><div><div className="eyebrow"><span className="live-dot"></span> SYSTEM OVERVIEW <span className="muted">•</span> {lastUpdated}</div><h1>{greeting}, {user.first_name || user.name || user.username} <span>👋</span></h1><p>Here’s what’s happening with your printing environment today.</p></div><div className="heading-actions"><button className="button secondary" onClick={refresh}><Icon name="refresh" size={16} /> Refresh</button><button className="button primary" onClick={() => setActive('Reports')}><Icon name="download" size={16} /> Export report</button></div></section>
 
-          {active !== 'Dashboard' ? <LiveSubPage active={active} query={query} setQuery={setQuery} printers={dashboardPrinters} user={user} apiConnected={apiConnected} onRefresh={refresh} onDownloadReport={handleReportDownload} onUpdateProfile={handleProfileUpdate} /> : <Dashboard range={range} setRange={setRange} dashboardData={dashboardData} />}
+          {active !== 'Dashboard' ? <LiveSubPage active={active} query={query} setQuery={setQuery} printers={dashboardPrinters} user={user} apiConnected={apiConnected} onRefresh={refresh} refreshVersion={refreshVersion} onDownloadReport={handleReportDownload} onUpdateProfile={handleProfileUpdate} /> : <Dashboard range={range} setRange={setRange} dashboardData={dashboardData} onViewJobs={() => setActive('Print Jobs')} />}
         </div>
       </main>
     </div>
@@ -165,13 +170,13 @@ function LoginScreen({ onLogin }) {
   return <div className="auth-shell"><div className="login-card"><div className="login-brand"><div className="brand-mark"><Icon name="printer" size={21} /></div><div><strong>Print<span>Pulse</span></strong><small>MONITORING SYSTEM</small></div></div><div className="login-heading"><span className="eyebrow">ADMIN PORTAL</span><h1>Welcome back</h1><p>Sign in to monitor your printing environment.</p></div><form onSubmit={submit}><label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Enter username" autoComplete="username" required /></label><label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter password" autoComplete="current-password" required /></label>{error && <div className="login-error">{error}</div>}<button className="button primary login-button" disabled={submitting}>{submitting ? 'Signing in...' : 'Sign in to dashboard'}</button></form><small className="login-note">Administrator access only</small></div></div>
 }
 
-function Dashboard({ range, setRange, dashboardData }) {
+function Dashboard({ range, setRange, dashboardData, onViewJobs }) {
   const summary = dashboardData?.summary || {}
   const dashboardJobs = dashboardData?.recent_jobs || []
   const dashboardAlerts = dashboardData?.alerts || []
   const paperRows = dashboardData?.paper_usage || []
   const paperTotal = paperRows.reduce((total, row) => total + row.value, 0)
-  const paperColors = ['#4f6cf0', '#8963e8', '#eda15f', '#32a58b']
+  const paperColors = ['#4f6cf0', '#8963e8', '#eda15f', '#32a58b', '#c2577e', '#7c879e']
   let paperOffset = 0
   const paperGradient = paperRows.map((row, index) => {
     const start = paperOffset
@@ -186,18 +191,101 @@ function Dashboard({ range, setRange, dashboardData }) {
       <StatCard title="Detected errors" value={summary.detected_errors ?? 0} icon="warning" tone="orange" />
     </section>
 
-    <section className="content-grid top-grid"><div className="card chart-card"><div className="card-header"><div><h2>Printing activity</h2><p>Number of pages printed over time</p></div><select value={range} onChange={(e) => setRange(e.target.value)}><option>Last 7 days</option><option>Last 30 days</option><option>This year</option></select></div><ActivityChart activity={dashboardData?.activity || []} /></div><div className="card paper-card"><div className="card-header"><div><h2>Paper usage</h2><p>Consumption by paper size</p></div><button className="more-button"><Icon name="more" size={18} /></button></div>{paperTotal > 0 ? <div className="donut-wrap"><div className="donut" style={{ background: `conic-gradient(${paperGradient})` }}><div className="donut-hole"><strong>{paperTotal.toLocaleString()}</strong><span>total sheets</span></div></div><div className="legend">{paperRows.map((row, index) => <Legend key={row.label} color={['blue', 'purple', 'orange'][index % 3]} label={row.label} value={row.value.toLocaleString()} percent={`${((row.value / paperTotal) * 100).toFixed(1)}%`} />)}</div></div> : <EmptyState text="No paper usage recorded." />}</div></section>
+    <PrintCostTotals costs={dashboardData?.print_costs} />
 
-    <section className="content-grid lower-grid"><div className="card jobs-card"><div className="card-header"><div><h2>Recent print jobs</h2><p>Latest printing activity from all devices</p></div><button className="text-button">View all <Icon name="chevron" size={14} /></button></div>{dashboardJobs.length ? <div className="table-wrap"><table><thead><tr><th>USER</th><th>PRINTER</th><th>PAGES</th><th>PAPER SIZE</th><th>STATUS</th><th>TIME</th></tr></thead><tbody>{dashboardJobs.map((job) => <tr key={job.id}><td><div className="user-cell"><div className={`avatar avatar-${job.color || 'blue'}`}>{job.initials}</div><b>{job.user}</b></div></td><td><div className="printer-cell"><Icon name="printer" size={15} />{job.printer}</div></td><td><b>{job.pages}</b></td><td><span className="paper-pill">{job.paper}</span></td><td><span className={`status ${job.status.toLowerCase()}`}><i></i>{job.status}</span></td><td className="time-cell">{job.time}</td></tr>)}</tbody></table></div> : <EmptyState text="No recent print jobs." />}</div><div className="card alerts-card"><div className="card-header"><div><h2>System alerts</h2><p>Issues that need your attention</p></div><span className="alert-count">{dashboardAlerts.length}</span></div><div className="alert-list">{dashboardAlerts.length ? dashboardAlerts.map((alert) => <Alert key={alert.id} icon={alert.icon} tone={alert.tone} title={alert.title} detail={alert.detail} time={alert.time} />) : <EmptyState text="No active alerts." />}</div><button className="view-alerts">View alert history <Icon name="chevron" size={14} /></button></div></section>
+    <section className="content-grid top-grid"><div className="card chart-card"><div className="card-header"><div><h2>Printing activity</h2><p>Number of pages printed over time</p></div><select value={range} onChange={(e) => setRange(e.target.value)}><option>Last 7 days</option><option>Last 30 days</option><option>This year</option></select></div><ActivityChart activity={dashboardData?.activity || []} /></div><div className="card paper-card"><div className="card-header"><div><h2>Paper usage</h2><p>Consumption by paper size</p></div><button className="more-button"><Icon name="more" size={18} /></button></div>{paperTotal > 0 ? <div className="donut-wrap"><div className="donut" style={{ background: `conic-gradient(${paperGradient})` }}><div className="donut-hole"><strong>{paperTotal.toLocaleString()}</strong><span>total sheets</span></div></div><div className="legend">{paperRows.map((row, index) => <Legend key={row.label} color={paperColors[index % paperColors.length]} label={row.name || row.label} value={row.value.toLocaleString()} percent={`${((row.value / paperTotal) * 100).toFixed(1)}%`} />)}</div></div> : <EmptyState text="No paper usage recorded." />}</div></section>
+
+    <section className="content-grid lower-grid">
+      <div className="card jobs-card">
+        <div className="card-header">
+          <div><h2>Recent print jobs</h2><p>Latest printing activity from all devices</p></div>
+          <button className="text-button" onClick={onViewJobs}>View all <Icon name="chevron" size={14} /></button>
+        </div>
+        <PrintJobsTable jobs={dashboardJobs} emptyText="No recent print jobs." />
+      </div>
+      <div className="card alerts-card"><div className="card-header"><div><h2>System alerts</h2><p>Issues that need your attention</p></div><span className="alert-count">{dashboardAlerts.length}</span></div><div className="alert-list">{dashboardAlerts.length ? dashboardAlerts.map((alert) => <Alert key={alert.id} icon={alert.icon} tone={alert.tone} title={alert.title} detail={alert.detail} time={alert.time} />) : <EmptyState text="No active alerts." />}</div><button className="view-alerts">View alert history <Icon name="chevron" size={14} /></button></div>
+    </section>
   </>
 }
 
 function StatCard({ title, value, suffix, icon, tone }) { return <div className="stat-card"><div className={`stat-icon ${tone}`}><Icon name={icon} size={20} /></div><div className="stat-content"><div className="stat-label">{title}<button className="more-button"><Icon name="more" size={15} /></button></div><div className="stat-value">{value}<small>{suffix}</small></div></div></div> }
-function Legend({ color, label, value, percent }) { return <div className="legend-row"><span className={`legend-dot ${color}`}></span><span>{label}</span><b>{value}</b><small>{percent}</small></div> }
+function Legend({ color, label, value, percent }) { return <div className="legend-row"><span className="legend-dot" style={{ background: color }}></span><span>{label}</span><b>{value}</b><small>{percent}</small></div> }
 function Alert({ icon, tone, title, detail, time }) { return <div className="alert-row"><div className={`alert-icon ${tone}`}><Icon name={icon} size={17} /></div><div className="alert-copy"><b>{title}</b><span>{detail}</span></div><small>{time}</small></div> }
 
-function LiveSubPage({ active, query, setQuery, printers: connectedPrinters, user, apiConnected, onRefresh, onDownloadReport, onUpdateProfile }) {
-  const [jobRows, setJobRows] = useState([])
+function ConfirmPaperSize({ job, paperSizes, onConfirm }) {
+  const [size, setSize] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async (event) => {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    try {
+      await onConfirm(job.id, size)
+    } catch (saveError) {
+      setError(saveError.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <form className="confirm-paper-size" onSubmit={submit}>
+      <select aria-label={`Paper size for job ${job.id}`} value={size} onChange={(event) => setSize(event.target.value)} disabled={saving} required>
+        <option value="">{job.paper_label}</option>
+        {paperSizes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+      <button className="button secondary" disabled={!size || saving}>{saving ? 'Saving…' : 'Confirm'}</button>
+      {error && <small className="paper-size-error" role="alert">{error}</small>}
+    </form>
+  )
+}
+
+function PrintJobsTable({ jobs, emptyText, paperSizes, onConfirmPaperSize }) {
+  if (!jobs.length) return <EmptyState text={emptyText} />
+  return (
+    <div className="table-wrap" role="region" aria-label="Print jobs" tabIndex={0}>
+      <table>
+        <thead>
+          <tr>
+            <th>USER</th>
+            <th>PRINTER</th>
+            <th>PAGES</th>
+            <th>PAPER SIZE</th>
+            {onConfirmPaperSize && <th>PRICE / PAGE</th>}
+            <th>COST</th>
+            <th>STATUS</th>
+            <th>TIME</th>
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((job) => (
+            <tr key={job.id}>
+              <td><div className="user-cell"><div className={`avatar avatar-${job.color || 'blue'}`}>{job.initials}</div><b>{job.user}</b></div></td>
+              <td><div className="printer-cell"><Icon name="printer" size={15} />{job.printer}</div></td>
+              <td><b>{job.pages}</b></td>
+              <td>
+                {job.needs_paper_size && onConfirmPaperSize
+                  ? <ConfirmPaperSize job={job} paperSizes={paperSizes} onConfirm={onConfirmPaperSize} />
+                  : <span className="paper-pill">{job.paper_label || job.paper}</span>}
+              </td>
+              {onConfirmPaperSize && <td>{formatJobPrice(job.price_per_page, job.status)}</td>}
+              <td className="print-job-cost">{formatJobPrice(job.print_cost, job.status)}</td>
+              <td><span className={`status ${job.status.toLowerCase()}`}><i></i>{job.status}</span></td>
+              <td className="time-cell">{job.time}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+const emptyJobHistory = { results: [], paper_sizes: [] }
+
+function LiveSubPage({ active, query, setQuery, printers: connectedPrinters, user, apiConnected, onRefresh, refreshVersion, onDownloadReport, onUpdateProfile }) {
+  const [jobHistory, setJobHistory] = useState(emptyJobHistory)
   const [paperRows, setPaperRows] = useState([])
   const [report, setReport] = useState(null)
   const [syncing, setSyncing] = useState(false)
@@ -210,16 +298,32 @@ function LiveSubPage({ active, query, setQuery, printers: connectedPrinters, use
     Printers: { title: 'Printers', desc: 'Monitor and manage all connected printers.' },
     'Print Jobs': { title: 'Print jobs', desc: 'Review every printing activity across your workspace.' },
     'Paper Usage': { title: 'Paper usage', desc: 'Track consumption by paper size and printer.' },
-    Reports: { title: 'Reports', desc: 'Generate daily and monthly printing reports.' },
-    Settings: { title: 'Settings', desc: 'Manage your profile and PrintPulse administration.' },
+    Reports: { title: 'Reports', desc: 'Review printing costs and download reports.' },
   }
   const data = pageData[active]
 
   useEffect(() => {
-    if (active === 'Print Jobs') getPrintJobs(query).then((result) => setJobRows(result.results)).catch(() => setJobRows([]))
+    if (active !== 'Print Jobs') return
+    let current = true
+    getPrintJobs(query)
+      .then((result) => { if (current) setJobHistory(result) })
+      .catch(() => { if (current) setJobHistory(emptyJobHistory) })
+    return () => { current = false }
+  }, [active, query, refreshVersion])
+
+  useEffect(() => {
     if (active === 'Paper Usage') getPaperUsage().then((result) => setPaperRows(result.results)).catch(() => setPaperRows([]))
     if (active === 'Reports') getReportSummary().then(setReport).catch(() => setReport(null))
-  }, [active, query])
+  }, [active, refreshVersion])
+
+  const handleConfirmPaperSize = async (jobId, size) => {
+    const { job } = await confirmPrintJobPaperSize(jobId, size)
+    setJobHistory((current) => ({
+      ...current,
+      results: current.results.map((row) => row.id === jobId ? { ...job, color: row.color } : row),
+    }))
+    onRefresh()
+  }
 
   const handleSync = async () => {
     setSyncing(true)
@@ -264,18 +368,29 @@ function LiveSubPage({ active, query, setQuery, printers: connectedPrinters, use
     {syncMessage && <div className="inline-message">{syncMessage}</div>}
     {active === 'Printers' && <div className="card jam-summary"><div><b>Paper jam history</b><span>Detected incidents per printer</span></div>{connectedPrinters.map((printer) => <div className="jam-count" key={printer.id || printer.name}><span>{printer.name}</span><strong>{printer.paper_jams ?? 0}</strong></div>)}</div>}
     {active === 'Printers' && <div className="printer-cards">{connectedPrinters.map((printer, index) => <div className="card printer-card" key={printer.id || printer.name}><div className="printer-top"><div className={`large-printer-icon ${printer.color || ['blue', 'purple', 'orange'][index % 3]}`}><Icon name="printer" size={25} /></div><button className="more-button"><Icon name="more" /></button></div><h3>{printer.name}</h3><p>{printer.location || 'Windows local printer'}</p><div className="printer-status"><span className={`status ${printer.status.toLowerCase()}`}><i></i>{printer.status}</span><span>{printer.connection_type || 'Windows Spooler'}</span></div><div className="level-row"><span>Paper level</span><b>{printer.level}%</b></div><div className="progress"><span className={printer.level < 20 ? 'low' : ''} style={{ width: `${printer.level}%` }}></span></div><div className="printer-stats"><span><b>{printer.jobs || 0}</b> jobs</span><span><b>{printer.pages || 0}</b> pages</span></div></div>)}</div>}
-    {active === 'Print Jobs' && <div className="card data-card"><div className="data-toolbar"><div><h3>Print job history</h3><p>Records captured by the monitoring API</p></div><input className="module-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search user or printer..." /></div><div className="table-wrap"><table><thead><tr><th>USER</th><th>PRINTER</th><th>PAGES</th><th>PAPER</th><th>STATUS</th><th>TIME</th></tr></thead><tbody>{jobRows.map((job, index) => <tr key={job.id}><td><div className="user-cell"><div className={`avatar avatar-${job.color || ['coral', 'blue', 'violet', 'green'][index % 4]}`}>{job.initials}</div><b>{job.user}</b></div></td><td>{job.printer}</td><td><b>{job.pages}</b></td><td><span className="paper-pill">{job.paper}</span></td><td><span className={`status ${job.status.toLowerCase()}`}><i></i>{job.status}</span></td><td className="time-cell">{job.time}</td></tr>)}</tbody></table></div>{!jobRows.length && <EmptyState text="No print jobs found." />}</div>}
-    {active === 'Paper Usage' && <div className="usage-grid">{paperRows.map((row, index) => { const total = paperRows.reduce((sum, item) => sum + item.sheets, 0) || 1; const percent = Math.round((row.sheets / total) * 100); return <div className="card usage-card" key={row.paper_size}><div className={`usage-icon ${['blue', 'purple', 'orange'][index % 3]}`}><Icon name="paper" size={20} /></div><span>{row.paper_size === 'Short' ? 'Short / Letter' : row.paper_size === 'Long' ? 'Long / Legal' : row.paper_size}</span><strong>{row.sheets.toLocaleString()}</strong><small>{percent}% of total usage</small><div className="progress"><span className={['blue-progress', 'purple-progress', 'orange-progress'][index % 3]} style={{ width: `${percent}%` }}></span></div></div> })}</div>}
-    {active === 'Reports' && <div className="report-grid">{[['Daily pages', report?.daily_pages || 0, 'printer'], ['Monthly pages', report?.monthly_pages || 0, 'chart'], ['Total sheets', report?.total_sheets || 0, 'paper'], ['Printer errors', report?.printer_errors || 0, 'warning']].map(([label, value, icon]) => <div className="card report-card" key={label}><div className="stat-icon blue"><Icon name={icon} size={19} /></div><span>{label}</span><strong>{Number(value).toLocaleString()}</strong><small>Live from Django API</small></div>)}</div>}
-    {active === 'Settings' && <ProfileSettings user={user} apiConnected={apiConnected} onSave={onUpdateProfile} />}
+    {active === 'Print Jobs' && (
+      <div className="card data-card">
+        <div className="data-toolbar">
+          <div><h3>Print job history</h3><p>Confirm the size for jobs marked Unknown or Long / Legal (unconfirmed).</p></div>
+          <input className="module-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search user or printer..." />
+        </div>
+        <PrintJobsTable jobs={jobHistory.results} paperSizes={jobHistory.paper_sizes} onConfirmPaperSize={handleConfirmPaperSize} emptyText="No print jobs found." />
+      </div>
+    )}
+    {active === 'Paper Usage' && <div className="usage-grid">{paperRows.map((row, index) => { const total = paperRows.reduce((sum, item) => sum + item.sheets, 0) || 1; const percent = Math.round((row.sheets / total) * 100); return <div className="card usage-card" key={row.paper_size}><div className={`usage-icon ${['blue', 'purple', 'orange'][index % 3]}`}><Icon name="paper" size={20} /></div><span>{row.paper_label || row.paper_size}</span><strong>{row.sheets.toLocaleString()}</strong><small>{percent}% of total usage</small><div className="progress"><span className={['blue-progress', 'purple-progress', 'orange-progress'][index % 3]} style={{ width: `${percent}%` }}></span></div></div> })}</div>}
+    {active === 'Reports' && <>
+      <PrintCostTotals costs={report?.print_costs} />
+      <div className="report-grid">{[['Daily pages', report?.daily_pages || 0, 'printer'], ['Monthly pages', report?.monthly_pages || 0, 'chart'], ['Total sheets', report?.total_sheets || 0, 'paper'], ['Printer errors', report?.printer_errors || 0, 'warning']].map(([label, value, icon]) => <div className="card report-card" key={label}><div className="stat-icon blue"><Icon name={icon} size={19} /></div><span>{label}</span><strong>{Number(value).toLocaleString()}</strong><small>Live from Django API</small></div>)}</div>
+    </>}
+    {active === 'Settings' && <ProfileSettings user={user} apiConnected={apiConnected} onSave={onUpdateProfile} onSavePrices={onRefresh} />}
     {showAddPrinter && <div className="modal-backdrop" onClick={() => setShowAddPrinter(false)}><form className="printer-modal" onSubmit={handleAddPrinter} onClick={(event) => event.stopPropagation()}><div className="modal-heading"><div><span className="eyebrow">PRINTER SETUP</span><h3>Add printer</h3></div><button type="button" className="modal-close" onClick={() => setShowAddPrinter(false)}>×</button></div><label>Printer name<input name="name" placeholder="e.g. Epson L5290" required maxLength="120" /></label><label>Location<input name="location" placeholder="e.g. Finance Office" maxLength="120" /></label><div className="form-columns"><label>Connection<select name="connection_type"><option>Network</option><option>USB</option><option>Windows Spooler</option><option>Manual</option></select></label><label>Initial status<select name="status"><option>Offline</option><option>Online</option><option>Attention</option></select></label></div><label>Paper level (%)<input name="paper_level" type="number" min="0" max="100" defaultValue="0" required /></label><p className="modal-note">Manual entry adds a printer to your inventory. The Windows monitor reports printers installed on its PC automatically.</p>{syncMessage && <div className="login-error">{syncMessage}</div>}<button className="button primary login-button" disabled={savingPrinter}>{savingPrinter ? 'Adding printer...' : 'Save printer'}</button></form></div>}
   </div>
 }
 
 function EmptyState({ text }) { return <div className="empty-state"><Icon name="file" size={24} /><span>{text}</span></div> }
 
-function ProfileSettings({ user, apiConnected, onSave }) {
-  const [section, setSection] = useState('Profile')
+function ProfileSettings({ user, apiConnected, onSave, onSavePrices }) {
+  const [section, setSection] = useState('My profile')
   const [form, setForm] = useState({ username: user.username || '', email: user.email || '', first_name: user.first_name || '', last_name: user.last_name || '' })
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -301,7 +416,35 @@ function ProfileSettings({ user, apiConnected, onSave }) {
     }
   }
 
-  return <div className="settings-page"><div className="settings-intro"><div><span className="eyebrow">PREFERENCES & ACCESS</span><h2>Settings</h2><p>Manage your account details and administrative tools.</p></div><div className="settings-user-chip"><span className="settings-avatar avatar-teal">{user.username.slice(0, 2).toUpperCase()}</span><span><b>{user.name}</b><small>Administrator</small></span></div></div><div className="settings-tabs" role="tablist" aria-label="Settings sections"><button type="button" role="tab" aria-selected={section === 'Profile'} className={section === 'Profile' ? 'active' : ''} onClick={() => setSection('Profile')}>My profile</button><button type="button" role="tab" aria-selected={section === 'Admin Office'} className={section === 'Admin Office' ? 'active' : ''} onClick={() => setSection('Admin Office')}>Admin Office</button></div>{section === 'Profile' ? <div className="settings-layout"><form className="card profile-card" onSubmit={submit}><div className="profile-card-heading"><div className="settings-avatar avatar-teal">{user.username.slice(0, 2).toUpperCase()}</div><div><h3>Administrator profile</h3><p>Edit the information for your signed-in account.</p></div></div><div className="profile-fields"><label>Username<input name="username" value={form.username} onChange={updateField} required maxLength="150" autoComplete="username" /></label><label>Email address<input name="email" type="email" value={form.email} onChange={updateField} maxLength="254" autoComplete="email" /></label><label>First name<input name="first_name" value={form.first_name} onChange={updateField} maxLength="150" autoComplete="given-name" /></label><label>Last name<input name="last_name" value={form.last_name} onChange={updateField} maxLength="150" autoComplete="family-name" /></label></div>{error && <div className="login-error" role="alert">{error}</div>}{message && <div className="profile-success" role="status">{message}</div>}<div className="profile-form-footer"><span>Your account stays private to you.</span><button className="button primary" disabled={saving}>{saving ? 'Saving...' : 'Save changes'}</button></div></form><div className="card settings-connection"><div className="settings-icon"><Icon name="chart" size={18} /></div><div><h3>API connection</h3><p>Dashboard data is loaded from the Django backend.</p></div><span className={`status ${apiConnected ? 'completed' : 'attention'}`}><i></i>{apiConnected ? 'Connected' : 'Offline'}</span></div></div> : <div className="card admin-office-card"><div className="admin-office-info"><div><span className="eyebrow">PRINTPULSE ADMINISTRATION</span><h3>System management</h3><p>Manage user accounts, printers, print jobs, paper usage, and alerts.</p></div><a className="button secondary" href="/admin/" target="_blank" rel="noreferrer">Open full page</a></div><iframe className="admin-office-frame" src="/admin/" title="PrintPulse administration" /></div>}</div>
+  return (
+    <div className="settings-page">
+      <div className="settings-intro"><div><span className="eyebrow">PREFERENCES & ACCESS</span><h2>Settings</h2><p>Manage your account details and administrative tools.</p></div><div className="settings-user-chip"><span className="settings-avatar avatar-teal">{user.username.slice(0, 2).toUpperCase()}</span><span><b>{user.name}</b><small>Administrator</small></span></div></div>
+      <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+        {['My profile', 'Print pricing', 'Admin Office'].map((label) => (
+          <button key={label} type="button" role="tab" aria-selected={section === label} className={section === label ? 'active' : ''} onClick={() => setSection(label)}>{label}</button>
+        ))}
+      </div>
+      {section === 'My profile' && (
+        <div className="settings-layout">
+          <form className="card profile-card" onSubmit={submit}>
+            <div className="profile-card-heading"><div className="settings-avatar avatar-teal">{user.username.slice(0, 2).toUpperCase()}</div><div><h3>Administrator profile</h3><p>Edit the information for your signed-in account.</p></div></div>
+            <div className="profile-fields"><label>Username<input name="username" value={form.username} onChange={updateField} required maxLength="150" autoComplete="username" /></label><label>Email address<input name="email" type="email" value={form.email} onChange={updateField} maxLength="254" autoComplete="email" /></label><label>First name<input name="first_name" value={form.first_name} onChange={updateField} maxLength="150" autoComplete="given-name" /></label><label>Last name<input name="last_name" value={form.last_name} onChange={updateField} maxLength="150" autoComplete="family-name" /></label></div>
+            {error && <div className="login-error" role="alert">{error}</div>}
+            {message && <div className="profile-success" role="status">{message}</div>}
+            <div className="profile-form-footer"><span>Your account stays private to you.</span><button className="button primary" disabled={saving}>{saving ? 'Saving...' : 'Save changes'}</button></div>
+          </form>
+          <div className="card settings-connection"><div className="settings-icon"><Icon name="chart" size={18} /></div><div><h3>API connection</h3><p>Dashboard data is loaded from the Django backend.</p></div><span className={`status ${apiConnected ? 'completed' : 'attention'}`}><i></i>{apiConnected ? 'Connected' : 'Offline'}</span></div>
+        </div>
+      )}
+      {section === 'Print pricing' && <PaperPricingSettings onSaved={onSavePrices} />}
+      {section === 'Admin Office' && (
+        <div className="card admin-office-card">
+          <div className="admin-office-info"><div><span className="eyebrow">PRINTPULSE ADMINISTRATION</span><h3>System management</h3><p>Manage user accounts, printers, print jobs, paper usage, and alerts.</p></div><a className="button secondary" href="/admin/" target="_blank" rel="noreferrer">Open full page</a></div>
+          <iframe className="admin-office-frame" src="/admin/" title="PrintPulse administration" />
+        </div>
+      )}
+    </div>
+  )
 }
 
 function ActivityChart({ activity }) {

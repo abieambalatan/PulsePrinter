@@ -6,8 +6,9 @@ A React/Vite frontend connected to a Django API for the Printer Monitoring and P
 
 - Printer monitoring dashboard with page totals, active printer count, and error count
 - Printing activity chart with time-range selector
-- Paper usage breakdown for A4, Short/Letter, and Long/Legal
+- Paper usage breakdown for A4, Short/Letter, Long/Folio, and Legal
 - Recent print job table with user, printer, pages, paper size, status, and time
+- Per-page pricing for Short/Letter, A4, and Long/Folio, with daily, weekly, monthly, and yearly print costs
 - System alert list for low paper, offline printers, and paper jams
 - Printer inventory with manual registration and Windows Spooler discovery
 - Print job history, paper usage summaries, report metrics, and administrator settings
@@ -59,6 +60,14 @@ Sign in with the administrator credentials created by `create_admin`. The React 
 
 The Reports page and dashboard Export Report button download a formatted PDF report from Django. It includes summary metrics, paper usage by size, printer inventory, print job history, and error history.
 
+### Track print costs
+
+Open **Settings → Print pricing** to enter per-page rates in Philippine pesos for **Short / Letter (8.5 × 11 in)**, **A4 (210 × 297 mm)**, and **Long / Folio (8.5 × 13 in)**. A completed job costs its recorded page count multiplied by the rate for its paper size. Saving a rate also prices previously unpriced completed jobs of that size. Each priced job keeps its applied rate when the setting changes.
+
+The **Dashboard** and **Reports** show costs for today, the current week starting Monday, the current month, and the current year in the Django app's time zone. **Print Jobs** shows each job's applied rate and cost. Confirm the size for older jobs marked **Long / Legal (unconfirmed)** before a Long rate can apply. **Legal (8.5 × 14 in)** is tracked separately. Unpriced completed jobs are counted beside the totals. The PDF includes print costs for its selected date range.
+
+To capture jobs in a local installation, run the Windows monitor setup on the same PC as Django and enter `http://127.0.0.1:8000` at the URL prompt. Supply the token configured in Django's `PRINTPULSE_AGENT_TOKEN_V2` environment variable or `backend/.agent-token`. Django loads the token when it starts.
+
 ## API routes
 
 - `GET /api/dashboard/`
@@ -67,7 +76,9 @@ The Reports page and dashboard Export Report button download a formatted PDF rep
 - `POST /api/printers/sync/` (recent Windows monitor inventory)
 - `POST /api/printers/agent-sync/` (agent-authenticated local inventory upload)
 - `GET /api/print-jobs/`
+- `POST /api/print-jobs/<id>/paper-size/` (confirm a job's paper size)
 - `GET /api/paper-usage/`
+- `GET /api/paper-prices/` and `POST /api/paper-prices/` (view or edit rates)
 - `GET /api/alerts/`
 - `GET /api/reports/summary/`
 - `GET /api/reports/export/` (PDF download)
@@ -100,7 +111,7 @@ The USB printer must stay connected to a Windows PC that is powered on, awake, s
 
 The Windows monitor reports installed printer names and locations to PrintPulse about once a minute, so they appear in the inventory without waiting for a print job. The **Refresh monitor inventory** button shows printers that checked in during the last three minutes. The monitor starts from setup time and does not import older print history.
 
-The monitor uploads the Windows username, printer name, page count, computer name, and print time. It does not upload document titles or document contents. To identify paper size, it briefly polls Windows' active print-job data and associates a reported size with the completed job; some drivers omit that value and very fast jobs may leave the queue before a poll, so those jobs remain **Unknown**. Toner and paper-level readings are not available from these generic events. Jobs sent directly to another printer or through a different PC are not captured.
+The monitor uploads the Windows username, printer name, page count, computer name, print time, and any paper-size information reported by the driver. It does not upload document titles or document contents. PrintPulse uses the queued job's width and length or its Windows paper-size name to identify the size. Some drivers omit the size and fast jobs can finish between queue checks, so those jobs appear as **Unknown**. Toner and paper-level readings are not available from these generic events. Jobs sent directly to another printer or through a different PC are not captured.
 
 The Blueprint currently uses Render's free web and Postgres plans for a no-card demo. The first administrator is created automatically with a generated password; retrieve `PRINTPULSE_INITIAL_ADMIN_PASSWORD` from the web service's Environment page after deployment and keep it private. Free web services spin down after inactivity, and free Postgres expires after 30 days, so export the database before then or the recorded inventory may be lost.
 

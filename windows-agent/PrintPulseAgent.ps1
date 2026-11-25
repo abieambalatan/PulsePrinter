@@ -35,16 +35,13 @@ function Get-EventPaperSize($eventRecord) {
     # byte counts or job page counts.
     try {
         $xml = [xml]$eventRecord.ToXml()
-        foreach ($node in $xml.SelectNodes('//*')) {
+        foreach ($node in $xml.SelectNodes('//*[not(*)]')) {
             $fieldName = [string]$node.GetAttribute('Name')
             if (-not $fieldName) { $fieldName = [string]$node.LocalName }
-            if ($fieldName -match '(?i)(paper|media).?size|size.?name') {
+            $fieldName = $fieldName -replace '[\s_-]', ''
+            if ($fieldName -match '^(?:(?:dm|page)?(?:paper|media)size(?:id|name)?|sizename)$') {
                 $value = ([string]$node.InnerText).Trim()
-                if ($value) {
-                    if ($value -match '(?i)\bA4\b') { return 'A4' }
-                    if ($value -match '(?i)\b(letter|short)\b') { return 'Short' }
-                    if ($value -match '(?i)\b(legal|long)\b') { return 'Long' }
-                }
+                if ($value) { return $value }
             }
         }
     } catch {
@@ -53,28 +50,30 @@ function Get-EventPaperSize($eventRecord) {
     return 'Unknown'
 }
 
-function ConvertTo-TrackedPaperSize([string]$value) {
-    if ($value -match '(?i)\bA4\b') { return 'A4' }
-    if ($value -match '(?i)\b(letter|short)\b') { return 'Short' }
-    if ($value -match '(?i)\b(legal|long)\b') { return 'Long' }
-    return 'Unknown'
-}
-
 function Update-QueuedJobPaperSizes($cache) {
     # Win32_PrintJob exposes the driver's selected paper while a job is queued.
     # Keep the last observed size briefly because Event 307 is raised on completion,
     # after Windows may already have removed the job from the queue.
     try {
-        foreach ($job in @(Get-CimInstance -ClassName Win32_PrintJob -ErrorAction Stop)) {
-            $size = ConvertTo-TrackedPaperSize ([string]$job.PaperSize)
+        $properties = 'Name', 'JobId', 'PaperSize', 'PaperWidth', 'PaperLength', 'TimeSubmitted'
+        foreach ($job in @(Get-CimInstance -ClassName Win32_PrintJob -Property $properties -ErrorAction Stop)) {
             $jobId = [string]$job.JobId
             $jobName = [string]$job.Name
             $comma = $jobName.LastIndexOf(',')
-            if ($size -eq 'Unknown' -or -not $jobId -or $comma -lt 1) { continue }
+            if (-not $jobId -or $comma -lt 1) { continue }
             $printerName = $jobName.Substring(0, $comma).Trim()
             if ($printerName) {
                 $key = ('{0}|{1}' -f $printerName.ToLowerInvariant(), $jobId)
-                $cache[$key] = @{ paper_size = $size; seen_at = Get-Date }
+                $name = ([string]$job.PaperSize).Trim()
+                $width = [int]$job.PaperWidth
+                $length = [int]$job.PaperLength
+                if ($name -or ($width -gt 0 -and $length -gt 0)) {
+                    $cache[$key] = @{
+                        paper = @{ name = $name; width_tenths_mm = $width; length_tenths_mm = $length }
+                        submitted_at = $job.TimeSubmitted
+                        seen_at = Get-Date
+                    }
+                }
             }
         }
     } catch {
@@ -168,15 +167,6 @@ try {
                 $parameters = Get-PrintParameters $eventRecord
                 $printerName = ([string]$parameters[5]).Trim()
                 $pageText = ([string]$parameters[8]).Trim()
-                $paperSize = Get-EventPaperSize $eventRecord
-                if ($paperSize -eq 'Unknown') {
-                    $jobKey = ('{0}|{1}' -f $printerName.ToLowerInvariant(), ([string]$parameters[1]).Trim())
-                    if ($jobPaperSizes.ContainsKey($jobKey)) {
-                        $paperSize = $jobPaperSizes[$jobKey].paper_size
-                        $jobPaperSizes.Remove($jobKey)
-                    }
-                }
-
                 if (-not $printerName -or $pageText -notmatch '^\d+$') {
                     $lastRecordId = $eventRecordId
                     Save-AgentState $lastRecordId
@@ -184,20 +174,30 @@ try {
                     continue
                 }
 
+                $jobKey = ('{0}|{1}' -f $printerName.ToLowerInvariant(), ([string]$parameters[1]).Trim())
+                $queuedJob = $jobPaperSizes[$jobKey]
+                $queuedPaper = $null
+                if ($queuedJob -and (-not $queuedJob.submitted_at -or $queuedJob.submitted_at -le $eventRecord.TimeCreated)) {
+                    $queuedPaper = $queuedJob.paper
+                    $queuedJob.seen_at = Get-Date
+                }
+
                 $payload = @{
                     printer_name = $printerName
                     user_name = ([string]$parameters[3]).Trim()
                     pages = [long]$pageText
-                    paper_size = $paperSize
+                    paper_size = Get-EventPaperSize $eventRecord
+                    queued_paper = $queuedPaper
                     source_machine = $env:COMPUTERNAME
                     source_event_id = [string]$eventRecordId
                     created_at = $eventRecord.TimeCreated.ToUniversalTime().ToString('o')
-                } | ConvertTo-Json -Compress
+                } | ConvertTo-Json -Depth 3 -Compress
 
                 try {
                     $null = Invoke-RestMethod -Uri "$apiBaseUrl/api/print-jobs/ingest/" -Method Post -Headers $headers -ContentType 'application/json' -Body $payload -TimeoutSec 90
                     $lastRecordId = $eventRecordId
                     Save-AgentState $lastRecordId
+                    if ($queuedPaper) { $jobPaperSizes.Remove($jobKey) }
                     Write-AgentLog "Uploaded completed print event $eventRecordId."
                 } catch {
                     $uploadFailed = $true

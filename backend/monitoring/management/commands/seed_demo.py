@@ -1,14 +1,17 @@
 from datetime import timedelta
 
 from django.core.management.base import BaseCommand
+from django.db import transaction
 from django.utils import timezone
 
 from monitoring.models import Alert, PaperUsage, PrintJob, Printer
+from monitoring.services.pricing import lock_paper_price
 
 
 class Command(BaseCommand):
     help = 'Create local demo records for the PrintPulse dashboard.'
 
+    @transaction.atomic
     def handle(self, *args, **options):
         if Printer.objects.exists():
             self.stdout.write(self.style.WARNING('Demo data already exists.'))
@@ -35,7 +38,7 @@ class Command(BaseCommand):
         job_rows = [
             ('Maria Santos', 0, 12, 'A4', PrintJob.COMPLETED, 0),
             ('James Lim', 1, 4, 'Short', PrintJob.COMPLETED, 7),
-            ('Ana Reyes', 2, 25, 'Long', PrintJob.PRINTING, 11),
+            ('Ana Reyes', 2, 25, 'Folio', PrintJob.PRINTING, 11),
             ('Carlos Dela Cruz', 0, 8, 'A4', PrintJob.COMPLETED, 24),
         ]
         for user_name, printer_index, pages, paper_size, status, minutes_ago in job_rows:
@@ -44,11 +47,12 @@ class Command(BaseCommand):
                 printer=printer_objects[printer_index],
                 pages=pages,
                 paper_size=paper_size,
+                price_per_page_cents=lock_paper_price(paper_size) if status == PrintJob.COMPLETED else None,
                 status=status,
                 created_at=now - timedelta(minutes=minutes_ago),
             )
 
-        for paper_size, sheets in [('A4', 2427), ('Short', 1536), ('Long', 849)]:
+        for paper_size, sheets in [('A4', 2427), ('Short', 1536), ('Folio', 849)]:
             PaperUsage.objects.create(paper_size=paper_size, sheets=sheets, usage_date=timezone.localdate())
 
         Alert.objects.bulk_create([

@@ -1,0 +1,15 @@
+html {
+  font-size: 112.5%;
+}
+
+body, #content td, #content th, #content input, #content select, #content textarea {
+  line-height: 1.5;
+}
+
+#content td, #content th, #content .form-row, #content input, #content select, #content textarea {
+  font-size: 0.875rem;
+}
+
+#content .help, #content .paginator, #content .object-tools a, #nav-sidebar caption {
+  font-size: 0.8125rem;
+}

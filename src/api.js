@@ -15,6 +15,19 @@ async function request(path) {
   return response.json()
 }
 
+async function postJson(path, body, errorMessage) {
+  const csrf = await csrfHeaders()
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', ...csrf },
+    body: JSON.stringify(body),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.detail || errorMessage)
+  return data
+}
+
 export function getDashboard() {
   return request('/dashboard/')
 }
@@ -40,8 +53,20 @@ export function getPrintJobs(query = '') {
   return request(`/print-jobs/${query ? `?q=${encodeURIComponent(query)}` : ''}`)
 }
 
+export function confirmPrintJobPaperSize(jobId, paperSize) {
+  return postJson(`/print-jobs/${jobId}/paper-size/`, { paper_size: paperSize }, 'Could not confirm the paper size.')
+}
+
 export function getPaperUsage() {
   return request('/paper-usage/')
+}
+
+export function getPaperPrices() {
+  return request('/paper-prices/')
+}
+
+export function savePaperPrices(prices) {
+  return postJson('/paper-prices/', { prices }, 'Could not save the paper prices.')
 }
 
 export function getReportSummary() {

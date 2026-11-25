@@ -13,11 +13,17 @@ $apiBaseUrl = (Read-Host "PrintPulse URL [$defaultUrl]").Trim()
 if (-not $apiBaseUrl) { $apiBaseUrl = $defaultUrl }
 $apiBaseUrl = $apiBaseUrl.TrimEnd('/')
 $parsedUrl = $null
-if (-not [Uri]::TryCreate($apiBaseUrl, [UriKind]::Absolute, [ref]$parsedUrl) -or $parsedUrl.Scheme -ne 'https') {
-    throw 'That is not an HTTPS URL. Rerun setup, press Enter to accept the default URL, then paste the agent token at the next prompt.'
+$validUrl = [Uri]::TryCreate($apiBaseUrl, [UriKind]::Absolute, [ref]$parsedUrl)
+$localHttp = $validUrl -and $parsedUrl.Scheme -eq 'http' -and $parsedUrl.Host -in @('127.0.0.1', 'localhost')
+if (-not $validUrl -or ($parsedUrl.Scheme -ne 'https' -and -not $localHttp)) {
+    throw 'Use an HTTPS URL or the local API URL http://127.0.0.1:8000.'
 }
 
-Write-Host 'Step 2 of 2: Paste the token from the Render Environment page at the next prompt.'
+if ($localHttp) {
+    Write-Host 'Step 2 of 2: Paste the token configured for the local Django API.'
+} else {
+    Write-Host 'Step 2 of 2: Paste the token from the Render Environment page at the next prompt.'
+}
 $agentToken = Read-Host 'Paste PRINTPULSE_AGENT_TOKEN_V2' -AsSecureString
 if ($agentToken.Length -eq 0) { throw 'The agent token cannot be empty.' }
 

@@ -11,7 +11,7 @@ from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Count, F, Sum
+from django.db.models import Count, F, Q, Sum
 from django.http import HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -25,10 +25,23 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from .models import Alert, PaperUsage, PrintJob, Printer
+from .models import Alert, PRICED_PAPER_CHOICES, PaperPrice, PaperUsage, PrintJob, Printer
+from .services.pricing import (
+    CURRENCY,
+    MAX_PRICE_CENTS,
+    PAPER_LABELS,
+    PRINT_COST_CENTS,
+    format_price,
+    identify_paper_size,
+    lock_paper_price,
+    parse_price_cents,
+    period_costs,
+)
 
 
 AVATAR_COLORS = ['coral', 'blue', 'violet', 'green']
+PAPER_SIZE_LABELS = dict(PrintJob.PAPER_CHOICES)
+CONFIRMED_PAPER_SIZES = dict(PrintJob.CONFIRMED_PAPER_CHOICES)
 
 
 def _user_data(user):
@@ -76,6 +89,10 @@ def _job_data(job, index=0):
         'printer': job.printer.name,
         'pages': job.pages,
         'paper': job.paper_size,
+        'paper_label': job.get_paper_size_display(),
+        'price_per_page': format_price(job.price_per_page_cents),
+        'print_cost': format_price(job.cost_cents),
+        'needs_paper_size': job.status == PrintJob.COMPLETED and job.paper_size in PrintJob.UNCONFIRMED_PAPER_SIZES,
         'status': job.status,
         'time': timezone.localtime(job.created_at).strftime('%I:%M %p').lstrip('0'),
         'created_at': job.created_at.isoformat(),
@@ -193,11 +210,15 @@ def dashboard(request):
     active_printers = Printer.objects.filter(status=Printer.ONLINE).count()
     unresolved_alerts = Alert.objects.filter(is_resolved=False)
     paper_rows = PaperUsage.objects.values('paper_size').annotate(sheets=Sum('sheets')).order_by('paper_size')
-    paper_usage_data = [{'label': row['paper_size'], 'value': row['sheets']} for row in paper_rows]
+    paper_usage_data = [
+        {'label': row['paper_size'], 'name': PAPER_SIZE_LABELS.get(row['paper_size'], row['paper_size']), 'value': row['sheets']}
+        for row in paper_rows
+    ]
 
     activity = defaultdict(int)
-    today = timezone.localdate()
-    for job in PrintJob.objects.filter(created_at__date__gte=today - timedelta(days=6), status=PrintJob.COMPLETED):
+    report_at = timezone.localtime()
+    today = report_at.date()
+    for job in completed_jobs.filter(created_at__date__gte=today - timedelta(days=6)):
         activity[timezone.localtime(job.created_at).strftime('%a')] += job.pages
 
     return JsonResponse({
@@ -208,6 +229,7 @@ def dashboard(request):
             'total_printers': Printer.objects.count(),
             'detected_errors': unresolved_alerts.count(),
         },
+        'print_costs': period_costs(completed_jobs, report_at),
         'activity': [{'day': day, 'pages': activity[day]} for day in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']],
         'paper_usage': paper_usage_data,
         'printers': [_printer_data(printer) for printer in Printer.objects.all()],
@@ -323,7 +345,113 @@ def print_jobs(request):
     jobs = PrintJob.objects.select_related('printer')
     if query:
         jobs = jobs.filter(user_name__icontains=query) | jobs.filter(printer__name__icontains=query)
-    return JsonResponse({'results': [_job_data(job, index) for index, job in enumerate(jobs[:100])]})
+    return JsonResponse({
+        'results': [_job_data(job, index) for index, job in enumerate(jobs[:100])],
+        'paper_sizes': PrintJob.CONFIRMED_PAPER_CHOICES,
+        'currency': CURRENCY,
+    })
+
+
+@require_http_methods(['GET', 'POST'])
+@api_login_required
+def paper_prices(request):
+    if request.method == 'POST':
+        if len(request.body) > 4096:
+            return JsonResponse({'detail': 'Request body is too large.'}, status=413)
+        try:
+            payload = json.loads(request.body or b'{}')
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return JsonResponse({'detail': 'Invalid JSON request body.'}, status=400)
+        prices = payload.get('prices') if isinstance(payload, dict) else None
+        if not isinstance(prices, dict) or not prices or prices.keys() - PAPER_LABELS.keys():
+            return JsonResponse({'detail': 'Choose a supported paper size and enter its price per page.'}, status=400)
+
+        updates = {}
+        for size, price in prices.items():
+            try:
+                updates[size] = parse_price_cents(price)
+            except ValueError:
+                maximum = format_price(MAX_PRICE_CENTS)
+                return JsonResponse({
+                    'detail': f'Enter a price between 0.00 and {maximum} {CURRENCY} with up to two decimal places for {PAPER_LABELS[size]}.',
+                }, status=400)
+
+        with transaction.atomic():
+            for size, cents in sorted(updates.items()):
+                PaperPrice.objects.update_or_create(paper_size=size, defaults={'price_cents': cents})
+                if cents is not None:
+                    PrintJob.objects.filter(
+                        paper_size=size,
+                        status=PrintJob.COMPLETED,
+                        price_per_page_cents__isnull=True,
+                    ).update(price_per_page_cents=cents)
+
+    saved_prices = dict(PaperPrice.objects.values_list('paper_size', 'price_cents'))
+    return JsonResponse({
+        'currency': CURRENCY,
+        'maximum_price_per_page': format_price(MAX_PRICE_CENTS),
+        'results': [
+            {'paper_size': size, 'label': label, 'price_per_page': format_price(saved_prices.get(size))}
+            for size, label in PRICED_PAPER_CHOICES
+        ],
+    })
+
+
+def _record_paper_usage(paper_size, printed_at, pages):
+    usage_date = timezone.localdate(printed_at)
+    usage = PaperUsage.objects.filter(paper_size=paper_size, usage_date=usage_date).order_by('pk').first()
+    if usage is None:
+        PaperUsage.objects.create(paper_size=paper_size, usage_date=usage_date, sheets=pages)
+    else:
+        PaperUsage.objects.filter(pk=usage.pk).update(sheets=F('sheets') + pages)
+
+
+def _deduct_paper_usage(paper_size, printed_at, pages):
+    usage_rows = PaperUsage.objects.select_for_update().filter(
+        paper_size=paper_size,
+        usage_date=timezone.localdate(printed_at),
+        sheets__gt=0,
+    ).order_by('pk')
+    for usage in usage_rows:
+        sheets = min(pages, usage.sheets)
+        PaperUsage.objects.filter(pk=usage.pk).update(sheets=F('sheets') - sheets)
+        pages -= sheets
+        if not pages:
+            break
+
+
+@require_POST
+@api_login_required
+def confirm_job_paper_size(request, job_id):
+    try:
+        payload = json.loads(request.body or b'{}')
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'detail': 'Invalid JSON request body.'}, status=400)
+    paper_size = payload.get('paper_size') if isinstance(payload, dict) else None
+    if not isinstance(paper_size, str) or paper_size not in CONFIRMED_PAPER_SIZES:
+        return JsonResponse({'detail': 'Choose a supported paper size.'}, status=400)
+
+    with transaction.atomic():
+        price_cents = lock_paper_price(paper_size)
+        job = PrintJob.objects.select_for_update().filter(pk=job_id).first()
+        if job is None:
+            return JsonResponse({'detail': 'Print job not found.'}, status=404)
+        if job.status != PrintJob.COMPLETED:
+            return JsonResponse({'detail': 'You can confirm the paper size after the job completes.'}, status=409)
+        if job.paper_size == paper_size:
+            return JsonResponse({'job': _job_data(job)})
+        if job.paper_size not in PrintJob.UNCONFIRMED_PAPER_SIZES:
+            return JsonResponse({'detail': 'This job already has a confirmed paper size.'}, status=409)
+
+        if job.source_event_id and job.pages:
+            if job.paper_size == 'Long':
+                _deduct_paper_usage(job.paper_size, job.created_at, job.pages)
+            _record_paper_usage(paper_size, job.created_at, job.pages)
+
+        job.paper_size = paper_size
+        job.price_per_page_cents = price_cents
+        job.save(update_fields=['paper_size', 'price_per_page_cents'])
+    return JsonResponse({'job': _job_data(job)})
 
 
 @csrf_exempt
@@ -357,17 +485,17 @@ def ingest_print_job(request):
         return JsonResponse({'detail': 'User or source computer name is invalid.'}, status=400)
     if not source_event_id or len(source_event_id) > 100:
         return JsonResponse({'detail': 'A Windows event record ID is required.'}, status=400)
+    raw_pages = payload.get('pages', 0)
     try:
-        pages = int(payload.get('pages', 0))
-    except (TypeError, ValueError):
+        pages = int(raw_pages)
+        if isinstance(raw_pages, bool) or (isinstance(raw_pages, float) and raw_pages != pages):
+            raise ValueError
+    except (OverflowError, TypeError, ValueError):
         return JsonResponse({'detail': 'Page count must be a whole number.'}, status=400)
     if pages < 0 or pages > 10_000_000:
         return JsonResponse({'detail': 'Page count is outside the accepted range.'}, status=400)
 
-    paper_size = str(payload.get('paper_size', 'Unknown')).strip()
-    allowed_paper_sizes = {choice[0] for choice in PrintJob.PAPER_CHOICES}
-    if paper_size not in allowed_paper_sizes:
-        paper_size = 'Unknown'
+    paper_size = identify_paper_size(payload.get('paper_size'), payload.get('queued_paper'))
 
     printed_at = parse_datetime(str(payload.get('created_at', '')).strip())
     if printed_at is None:
@@ -377,6 +505,7 @@ def ingest_print_job(request):
 
     received_at = timezone.now()
     with transaction.atomic():
+        price_cents = lock_paper_price(paper_size)
         printer = Printer.objects.filter(name__iexact=printer_name).first()
         if printer is None:
             printer = Printer.objects.create(
@@ -394,6 +523,7 @@ def ingest_print_job(request):
                 'printer': printer,
                 'pages': pages,
                 'paper_size': paper_size,
+                'price_per_page_cents': price_cents,
                 'status': PrintJob.COMPLETED,
                 'created_at': printed_at,
             },
@@ -406,14 +536,7 @@ def ingest_print_job(request):
                 last_seen=received_at,
             )
             if paper_size != 'Unknown':
-                usage_date = timezone.localdate(printed_at)
-                usage, usage_created = PaperUsage.objects.get_or_create(
-                    paper_size=paper_size,
-                    usage_date=usage_date,
-                    defaults={'sheets': pages},
-                )
-                if not usage_created:
-                    PaperUsage.objects.filter(pk=usage.pk).update(sheets=F('sheets') + pages)
+                _record_paper_usage(paper_size, printed_at, pages)
 
     return JsonResponse({'status': 'recorded' if created else 'duplicate'})
 
@@ -422,7 +545,12 @@ def ingest_print_job(request):
 @api_login_required
 def paper_usage(request):
     rows = PaperUsage.objects.values('paper_size').annotate(sheets=Sum('sheets')).order_by('paper_size')
-    return JsonResponse({'results': [{'paper_size': row['paper_size'], 'sheets': row['sheets']} for row in rows]})
+    return JsonResponse({
+        'results': [
+            {'paper_size': row['paper_size'], 'paper_label': PAPER_SIZE_LABELS.get(row['paper_size'], row['paper_size']), 'sheets': row['sheets']}
+            for row in rows
+        ],
+    })
 
 
 @require_GET
@@ -434,7 +562,8 @@ def alerts(request):
 @require_GET
 @api_login_required
 def report_summary(request):
-    today = timezone.localdate()
+    report_at = timezone.localtime()
+    today = report_at.date()
     month_start = today.replace(day=1)
     completed = PrintJob.objects.filter(status=PrintJob.COMPLETED)
     return JsonResponse({
@@ -443,6 +572,7 @@ def report_summary(request):
         'total_pages': Printer.objects.aggregate(total=Sum('total_pages'))['total'] or 0,
         'total_sheets': PaperUsage.objects.aggregate(total=Sum('sheets'))['total'] or 0,
         'printer_errors': Alert.objects.count(),
+        'print_costs': period_costs(completed, report_at),
     })
 
 
@@ -484,6 +614,10 @@ def export_report(request):
         total_pages = Printer.objects.aggregate(total=Sum('total_pages'))['total'] or 0
     total_printers = Printer.objects.count()
     total_errors = error_history.count()
+    costs = completed_jobs.aggregate(
+        amount=Sum(PRINT_COST_CENTS, default=0),
+        unpriced_jobs=Count('pk', filter=Q(price_per_page_cents__isnull=True)),
+    )
 
     buffer = BytesIO()
     page_width, _ = landscape(A4)
@@ -498,12 +632,31 @@ def export_report(request):
         author='PrintPulse Administrator',
     )
     styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle(name='ReportTitle', parent=styles['Title'], fontName='Helvetica-Bold', fontSize=21, leading=25, textColor=colors.HexColor('#17213d'), alignment=TA_CENTER, spaceAfter=4))
-    styles.add(ParagraphStyle(name='ReportSubtitle', parent=styles['Normal'], fontSize=9, textColor=colors.HexColor('#778198'), alignment=TA_CENTER, spaceAfter=16))
-    styles.add(ParagraphStyle(name='SectionHeading', parent=styles['Heading2'], fontName='Helvetica-Bold', fontSize=12, textColor=colors.HexColor('#27365d'), spaceBefore=12, spaceAfter=7, keepWithNext=True))
-    styles.add(ParagraphStyle(name='CellText', parent=styles['BodyText'], fontSize=7.5, leading=9, textColor=colors.HexColor('#36415b')))
-    styles.add(ParagraphStyle(name='SmallCell', parent=styles['BodyText'], fontSize=7, leading=8.5, textColor=colors.HexColor('#36415b')))
-    styles.add(ParagraphStyle(name='TableHeader', parent=styles['BodyText'], fontName='Helvetica-Bold', fontSize=7.5, leading=9, textColor=colors.white))
+    styles.add(ParagraphStyle(
+        name='ReportTitle', parent=styles['Title'], fontName='Helvetica-Bold',
+        fontSize=24, leading=29, textColor=colors.HexColor('#17213d'),
+        alignment=TA_CENTER, spaceAfter=4,
+    ))
+    styles.add(ParagraphStyle(
+        name='ReportSubtitle', parent=styles['Normal'], fontSize=11, leading=14,
+        textColor=colors.HexColor('#59657c'), alignment=TA_CENTER, spaceAfter=16,
+    ))
+    styles.add(ParagraphStyle(
+        name='SectionHeading', parent=styles['Heading2'], fontName='Helvetica-Bold',
+        fontSize=14, leading=18, textColor=colors.HexColor('#27365d'),
+        spaceBefore=12, spaceAfter=7, keepWithNext=True,
+    ))
+    styles.add(ParagraphStyle(
+        name='CellText', parent=styles['BodyText'], fontSize=10.5, leading=14,
+        textColor=colors.HexColor('#36415b'),
+    ))
+    styles.add(ParagraphStyle(
+        name='SmallCell', parent=styles['CellText'], fontSize=10, leading=13,
+    ))
+    styles.add(ParagraphStyle(
+        name='TableHeader', parent=styles['CellText'], fontName='Helvetica-Bold',
+        fontSize=10, leading=13, textColor=colors.white,
+    ))
     content_width = page_width - 32 * mm
 
     def safe_cell(value, style='CellText'):
@@ -515,7 +668,7 @@ def export_report(request):
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#26365d')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
             ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0, 0), (-1, 0), 8),
+            ('FONTSIZE', (0, 0), (-1, 0), 10),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
             ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f4f6fa')]),
             ('GRID', (0, 0), (-1, -1), 0.35, colors.HexColor('#dce2ec')),
@@ -547,31 +700,42 @@ def export_report(request):
         ('TEXTCOLOR', (0, 1), (-1, 1), colors.HexColor('#26365d')),
         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
         ('FONTNAME', (0, 1), (-1, 1), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, 0), 7),
-        ('FONTSIZE', (0, 1), (-1, 1), 16),
+        ('FONTSIZE', (0, 0), (-1, 0), 10),
+        ('LEADING', (0, 0), (-1, 0), 13),
+        ('FONTSIZE', (0, 1), (-1, 1), 20),
+        ('LEADING', (0, 1), (-1, 1), 24),
         ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
         ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor('#dce2ec')),
         ('INNERGRID', (0, 0), (-1, -1), 0.35, colors.HexColor('#dce2ec')),
         ('TOPPADDING', (0, 0), (-1, -1), 9),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 9),
     ]))
-    story.extend([summary_table, Paragraph('Paper usage by size', styles['SectionHeading'])])
+    story.extend([summary_table, Paragraph('Print costs', styles['SectionHeading'])])
+    cost_rows = [
+        [safe_cell(label, 'TableHeader') for label in ['Recorded print cost', 'Unpriced completed jobs']],
+        [safe_cell(f"{CURRENCY} {format_price(costs['amount'])}"), safe_cell(f"{costs['unpriced_jobs']:,}")],
+    ]
+    story.append(make_table(cost_rows, [content_width / 2] * 2))
+    story.append(Paragraph('Paper usage by size', styles['SectionHeading']))
     paper_table_rows = [[safe_cell('Paper size', 'TableHeader'), safe_cell('Sheets used', 'TableHeader'), safe_cell('Share', 'TableHeader')]]
     for row in paper_rows:
         share = (row['sheets'] or 0) / total_sheets * 100 if total_sheets else 0
-        paper_table_rows.append([safe_cell(row['paper_size']), safe_cell(f"{row['sheets']:,}"), safe_cell(f'{share:.1f}%')])
+        label = PAPER_SIZE_LABELS.get(row['paper_size'], row['paper_size'])
+        paper_table_rows.append([safe_cell(label), safe_cell(f"{row['sheets']:,}"), safe_cell(f'{share:.1f}%')])
     if not paper_rows:
         paper_table_rows.append([safe_cell('No paper usage recorded'), safe_cell('0'), safe_cell('0.0%')])
     story.append(make_table(paper_table_rows, [content_width * .58, content_width * .21, content_width * .21]))
 
     story.append(Paragraph('Completed pages by printer and paper size', styles['SectionHeading']))
-    usage_by_printer = defaultdict(lambda: {'total': 0, 'A4': 0, 'Short': 0, 'Long': 0, 'jobs': 0})
+    usage_by_printer = defaultdict(lambda: {'total': 0, 'sizes': {}, 'jobs': 0})
     for row in completed_jobs.values('printer_id', 'paper_size').annotate(pages=Sum('pages'), jobs=Count('id')):
-        usage_by_printer[row['printer_id']]['total'] += row['pages'] or 0
-        usage_by_printer[row['printer_id']][row['paper_size']] += row['pages'] or 0
-        usage_by_printer[row['printer_id']]['jobs'] += row['jobs']
+        usage = usage_by_printer[row['printer_id']]
+        size = row['paper_size']
+        usage['total'] += row['pages'] or 0
+        usage['sizes'][PAPER_SIZE_LABELS.get(size, size)] = row['pages'] or 0
+        usage['jobs'] += row['jobs']
 
-    printer_rows = [[safe_cell(label, 'TableHeader') for label in ['Printer', 'Total pages', 'A4 pages', 'Short / Letter', 'Long / Legal', 'Completed jobs', 'Paper jams']]]
+    printer_rows = [[safe_cell(label, 'TableHeader') for label in ['Printer', 'Total pages', 'Pages by paper size', 'Completed jobs', 'Paper jams']]]
     for printer in Printer.objects.all().order_by('name'):
         usage = usage_by_printer[printer.id]
         printer_alerts = printer.alerts.filter(alert_type=Alert.PAPER_JAM)
@@ -583,23 +747,30 @@ def export_report(request):
         printer_rows.append([
             safe_cell(printer.name),
             safe_cell(f"{usage['total']:,}"),
-            safe_cell(f"{usage['A4']:,}"),
-            safe_cell(f"{usage['Short']:,}"),
-            safe_cell(f"{usage['Long']:,}"),
+            safe_cell(', '.join(f'{size}: {pages:,}' for size, pages in usage['sizes'].items())),
             safe_cell(f"{usage['jobs']:,}"),
             safe_cell(f'{jam_count:,}'),
         ])
     if len(printer_rows) == 1:
-        printer_rows.append([safe_cell('No printer records'), safe_cell('0'), safe_cell('0'), safe_cell('0'), safe_cell('0'), safe_cell('0'), safe_cell('0')])
-    story.append(make_table(printer_rows, [content_width * .22, content_width * .13, content_width * .11, content_width * .15, content_width * .15, content_width * .14, content_width * .10]))
+        printer_rows.append([safe_cell('No printer records'), safe_cell('0'), safe_cell(''), safe_cell('0'), safe_cell('0')])
+    story.append(make_table(printer_rows, [content_width * .23, content_width * .12, content_width * .4, content_width * .15, content_width * .10]))
 
     story.append(Paragraph('Print job history', styles['SectionHeading']))
-    job_rows = [[safe_cell(label, 'TableHeader') for label in ['Date and time', 'User', 'Printer', 'Pages', 'Paper size', 'Status']]]
+    job_rows = [[safe_cell(label, 'TableHeader') for label in ['Date and time', 'User', 'Printer', 'Pages', 'Paper size', 'Status', f'Cost ({CURRENCY})']]]
     for job in job_history.order_by('-created_at').iterator():
-        job_rows.append([safe_cell(timezone.localtime(job.created_at).strftime('%Y-%m-%d %I:%M %p'), 'SmallCell'), safe_cell(job.user_name), safe_cell(job.printer.name), safe_cell(job.pages), safe_cell(job.paper_size), safe_cell(job.status)])
+        cost = format_price(job.cost_cents)
+        job_rows.append([
+            safe_cell(timezone.localtime(job.created_at).strftime('%Y-%m-%d %I:%M %p'), 'SmallCell'),
+            safe_cell(job.user_name),
+            safe_cell(job.printer.name),
+            safe_cell(job.pages),
+            safe_cell(job.get_paper_size_display()),
+            safe_cell(job.status),
+            safe_cell(cost if cost is not None else 'Unpriced' if job.status == PrintJob.COMPLETED else '-'),
+        ])
     if len(job_rows) == 1:
-        job_rows.append([safe_cell('No print jobs recorded'), safe_cell(''), safe_cell(''), safe_cell(''), safe_cell(''), safe_cell('')])
-    story.append(make_table(job_rows, [content_width * .19, content_width * .18, content_width * .24, content_width * .09, content_width * .14, content_width * .12]))
+        job_rows.append([safe_cell('No print jobs recorded'), *[safe_cell('') for _ in range(6)]])
+    story.append(make_table(job_rows, [content_width * .16, content_width * .18, content_width * .22, content_width * .07, content_width * .15, content_width * .10, content_width * .12]))
 
     story.append(Paragraph('Printer error history', styles['SectionHeading']))
     error_rows = [[safe_cell(label, 'TableHeader') for label in ['Date and time', 'Printer', 'Error', 'Details', 'Severity', 'Resolved']]]
@@ -613,8 +784,8 @@ def export_report(request):
         canvas.saveState()
         canvas.setStrokeColor(colors.HexColor('#dce2ec'))
         canvas.line(16 * mm, 12 * mm, page_width - 16 * mm, 12 * mm)
-        canvas.setFont('Helvetica', 8)
-        canvas.setFillColor(colors.HexColor('#778198'))
+        canvas.setFont('Helvetica', 9.5)
+        canvas.setFillColor(colors.HexColor('#59657c'))
         canvas.drawString(16 * mm, 8 * mm, 'PrintPulse · Confidential administrative report')
         canvas.drawRightString(page_width - 16 * mm, 8 * mm, f'Page {doc.page}')
         canvas.restoreState()
