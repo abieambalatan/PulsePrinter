@@ -27,8 +27,30 @@ if ($localHttp) {
 $agentToken = Read-Host 'Paste PRINTPULSE_AGENT_TOKEN_V2' -AsSecureString
 if ($agentToken.Length -eq 0) { throw 'The agent token cannot be empty.' }
 
-Write-Host 'Checking that PrintPulse is reachable...'
-$null = Invoke-WebRequest -Uri "$apiBaseUrl/api/health/" -TimeoutSec 120 -UseBasicParsing
+Write-Host 'Checking that PrintPulse accepts the agent token...'
+$credential = [System.Net.NetworkCredential]::new('', $agentToken)
+$connectionCheck = @{
+    source_machine = $env:COMPUTERNAME
+    printers = @()
+} | ConvertTo-Json -Compress
+try {
+    $result = Invoke-RestMethod -Uri "$apiBaseUrl/api/printers/agent-sync/" -Method Post `
+        -Headers @{ Authorization = "Bearer $($credential.Password)" } -ContentType 'application/json' `
+        -Body $connectionCheck -TimeoutSec 120
+} catch {
+    $response = $_.Exception.Response
+    if ($response -and [int]$response.StatusCode -eq 401) {
+        throw "PrintPulse rejected the agent token (HTTP 401). Use PRINTPULSE_AGENT_TOKEN_V2 from the server at $apiBaseUrl."
+    }
+    if ($response -and [int]$response.StatusCode -eq 503) {
+        throw 'PrintPulse could not verify the token (HTTP 503). Check that PRINTPULSE_AGENT_TOKEN_V2 is configured on the server and the deployment is running.'
+    }
+    throw "Could not verify the agent token at $apiBaseUrl. $($_.Exception.Message)"
+}
+if ($result.synced -ne 0) {
+    throw "The server at $apiBaseUrl did not return a PrintPulse agent response. Check the URL and server deployment."
+}
+Write-Host 'PrintPulse accepted the agent token.'
 
 $wevtutil = Join-Path $env:SystemRoot 'System32\wevtutil.exe'
 & $wevtutil sl $channel /e:true
