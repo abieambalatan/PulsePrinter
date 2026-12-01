@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 import { confirmPrintJobPaperSize, downloadReport, getCurrentUser, getDashboard, getPaperUsage, getPrintJobs, getReportSummary, loginAdmin, logoutAdmin, syncPrinters, createPrinter, updateCurrentUser } from './api'
@@ -20,10 +20,12 @@ const icons = {
   warning: <><path d="m12 3 10 18H2L12 3z" /><path d="M12 9v4M12 17h.01" /></>,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   plus: <><path d="M12 5v14M5 12h14" /></>,
+  menu: <path d="M4 6h16M4 12h16M4 18h16" />,
+  close: <path d="m6 6 12 12M18 6 6 18" />,
 }
 
 function Icon({ name, size = 18, className = '' }) {
-  return <svg className={`icon ${className}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{icons[name]}</svg>
+  return <svg className={`icon ${className}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{icons[name]}</svg>
 }
 
 const navItems = [
@@ -33,6 +35,33 @@ const navItems = [
   { label: 'Paper Usage', icon: 'paper' },
   { label: 'Reports', icon: 'chart' },
 ]
+
+function WorkspaceNavigation({ active, user, onNavigate, onLogout, onClose }) {
+  return (
+    <>
+      <div className="sidebar-heading">
+        <div className="brand">
+          <div className="brand-mark"><Icon name="printer" size={21} /></div>
+          <div><strong>Print<span>Pulse</span></strong><small>MONITORING SYSTEM</small></div>
+        </div>
+        {onClose && <button className="icon-button menu-close" aria-label="Close navigation" onClick={onClose}><Icon name="close" size={22} /></button>}
+      </div>
+      <div className="workspace-label">WORKSPACE</div>
+      <div className="workspace-switcher"><div className="workspace-icon">AO</div><div><b>Admin Office</b><small>Central Branch</small></div><Icon name="chevron" size={15} /></div>
+      <nav className="main-nav" aria-label="Workspace">
+        <div className="nav-caption">MAIN MENU</div>
+        {navItems.map(({ label, icon }) => (
+          <button key={label} className={`nav-item ${active === label ? 'active' : ''}`} aria-current={active === label ? 'page' : undefined} onClick={() => onNavigate(label)}>
+            <Icon name={icon} /><span>{label}</span>
+          </button>
+        ))}
+        <div className="nav-caption utility-caption">SYSTEM</div>
+        <button className={`nav-item ${active === 'Settings' ? 'active' : ''}`} aria-current={active === 'Settings' ? 'page' : undefined} onClick={() => onNavigate('Settings')}><Icon name="settings" /><span>Settings</span></button>
+      </nav>
+      <div className="sidebar-footer"><div className="help-card"><div className="help-icon">?</div><div><b>Need help?</b><span>Contact support</span></div><Icon name="chevron" size={15} /></div><div className="user-profile"><div className="avatar avatar-teal">{user.username.slice(0, 2).toUpperCase()}</div><div><b>{user.name}</b><span>Administrator</span></div><button className="logout-button" onClick={onLogout}>Log out</button></div></div>
+    </>
+  )
+}
 
 function getTimeGreeting() {
   const hour = new Date().getHours()
@@ -44,10 +73,12 @@ function getTimeGreeting() {
 function App() {
   const [greeting, setGreeting] = useState(getTimeGreeting)
   const [active, setActive] = useState('Dashboard')
-  const [range, setRange] = useState('Last 7 days')
   const [query, setQuery] = useState('')
   const [lastUpdated, setLastUpdated] = useState('Just now')
   const [showNotifications, setShowNotifications] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef(null)
+  const menuToggleRef = useRef(null)
   const [dashboardData, setDashboardData] = useState(null)
   const [refreshVersion, setRefreshVersion] = useState(0)
   const [apiConnected, setApiConnected] = useState(false)
@@ -84,6 +115,15 @@ function App() {
     if (user) loadDashboard()
   }, [user])
 
+  useEffect(() => {
+    const compactLayout = window.matchMedia('(max-width: 56em)')
+    const closeMenuOnDesktop = (event) => {
+      if (!event.matches) menuRef.current?.close()
+    }
+    compactLayout.addEventListener('change', closeMenuOnDesktop)
+    return () => compactLayout.removeEventListener('change', closeMenuOnDesktop)
+  }, [])
+
   const refresh = () => {
     loadDashboard()
     setRefreshVersion((version) => version + 1)
@@ -109,6 +149,27 @@ function App() {
     }
   }
   const dashboardPrinters = dashboardData?.printers || []
+  const closeMenu = () => menuRef.current?.close()
+  const handleMenuClose = () => {
+    if (menuRef.current?.open) return
+    setMenuOpen(false)
+    menuToggleRef.current?.focus({ preventScroll: true })
+  }
+  const openMenu = () => {
+    setShowNotifications(false)
+    menuRef.current.showModal()
+    setMenuOpen(true)
+  }
+  const navigate = (page) => {
+    closeMenu()
+    setShowNotifications(false)
+    setActive(page)
+    window.scrollTo(0, 0)
+  }
+  const logout = () => {
+    closeMenu()
+    logoutAdmin().finally(() => setUser(null))
+  }
 
   if (!authChecked) return <LoadingScreen />
   if (!user) return <LoginScreen onLogin={setUser} />
@@ -116,27 +177,51 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark"><Icon name="printer" size={21} /></div>
-          <div><strong>Print<span>Pulse</span></strong><small>MONITORING SYSTEM</small></div>
-        </div>
-        <div className="workspace-label">WORKSPACE</div>
-        <div className="workspace-switcher"><div className="workspace-icon">AO</div><div><b>Admin Office</b><small>Central Branch</small></div><Icon name="chevron" size={15} /></div>
-        <nav className="main-nav">
-          <div className="nav-caption">MAIN MENU</div>
-          {navItems.map((item) => <button key={item.label} className={`nav-item ${active === item.label ? 'active' : ''}`} onClick={() => setActive(item.label)}><Icon name={item.icon} /><span>{item.label}</span>{item.badge && <em>{item.badge}</em>}</button>)}
-          <div className="nav-caption utility-caption">SYSTEM</div>
-          <button className={`nav-item ${active === 'Settings' ? 'active' : ''}`} onClick={() => setActive('Settings')}><Icon name="settings" /><span>Settings</span></button>
-        </nav>
-        <div className="sidebar-footer"><div className="help-card"><div className="help-icon">?</div><div><b>Need help?</b><span>Contact support</span></div><Icon name="chevron" size={15} /></div><div className="user-profile"><div className="avatar avatar-teal">{user.username.slice(0, 2).toUpperCase()}</div><div><b>{user.name}</b><span>Administrator</span></div><button className="logout-button" onClick={() => logoutAdmin().finally(() => setUser(null))}>Log out</button></div></div>
+        <WorkspaceNavigation active={active} user={user} onNavigate={navigate} onLogout={logout} />
       </aside>
+      <dialog
+        id="mobile-navigation"
+        ref={menuRef}
+        className="mobile-nav"
+        aria-label="Navigation menu"
+        onClose={handleMenuClose}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return
+          event.preventDefault()
+          closeMenu()
+        }}
+        onClick={(event) => { if (event.target === event.currentTarget) closeMenu() }}
+      >
+        <div className="mobile-nav-panel">
+          <WorkspaceNavigation active={active} user={user} onNavigate={navigate} onLogout={logout} onClose={closeMenu} />
+        </div>
+      </dialog>
 
       <main className="main-content">
-        <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><Icon name="chevron" size={14} /><b>{active}</b></div><div className="topbar-actions"><div className="search-box"><Icon name="search" size={17} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search anything..." /></div><button className="icon-button notification-button" onClick={() => setShowNotifications(!showNotifications)}><Icon name="bell" size={19} /><i></i></button>{showNotifications && <div className="notification-popover"><b>Notifications</b>{dashboardData?.alerts?.length ? dashboardData.alerts.map((alert) => <p key={alert.id}>{alert.title}: {alert.detail}</p>) : <p>No active notifications.</p>}</div>}<div className="top-avatar avatar-teal">{(user.first_name || user.username).slice(0, 2).toUpperCase()}</div></div></header>
+        <header className="topbar">
+          <div className="mobile-topbar-brand">
+            <button ref={menuToggleRef} className="icon-button menu-toggle" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded={menuOpen} onClick={openMenu}><Icon name="menu" size={22} /></button>
+            <span>Print<b>Pulse</b></span>
+          </div>
+          <div className="breadcrumbs"><span>Workspace</span><Icon name="chevron" size={14} /><b>{active}</b></div>
+          <div className="topbar-actions">
+            <div className="search-box"><Icon name="search" size={17} /><input type="search" aria-label="Search print jobs" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search print jobs..." /></div>
+            {active !== 'Dashboard' && <button className="icon-button" aria-label="Refresh data" title="Refresh data" onClick={refresh}><Icon name="refresh" size={19} /></button>}
+            <button className="icon-button notification-button" aria-label="Notifications" aria-expanded={showNotifications} onClick={() => setShowNotifications((open) => !open)}><Icon name="bell" size={19} />{dashboardData?.alerts?.length > 0 && <i></i>}</button>
+            {showNotifications && <div className="notification-popover"><b>Notifications</b>{dashboardData?.alerts?.length ? dashboardData.alerts.map((alert) => <p key={alert.id}>{alert.title}: {alert.detail}</p>) : <p>No active notifications.</p>}</div>}
+            <div className="top-avatar avatar-teal">{(user.first_name || user.username).slice(0, 2).toUpperCase()}</div>
+          </div>
+        </header>
         <div className="page-content">
-          <section className="page-heading"><div><div className="eyebrow"><span className="live-dot"></span> SYSTEM OVERVIEW <span className="muted">•</span> {lastUpdated}</div><h1>{greeting}, {user.first_name || user.name || user.username} <span>👋</span></h1><p>Here’s what’s happening with your printing environment today.</p></div><div className="heading-actions"><button className="button secondary" onClick={refresh}><Icon name="refresh" size={16} /> Refresh</button><button className="button primary" onClick={() => setActive('Reports')}><Icon name="download" size={16} /> Export report</button></div></section>
-
-          {active !== 'Dashboard' ? <LiveSubPage active={active} query={query} setQuery={setQuery} printers={dashboardPrinters} user={user} apiConnected={apiConnected} onRefresh={refresh} refreshVersion={refreshVersion} onDownloadReport={handleReportDownload} onUpdateProfile={handleProfileUpdate} /> : <Dashboard range={range} setRange={setRange} dashboardData={dashboardData} onViewJobs={() => setActive('Print Jobs')} />}
+          {active === 'Dashboard' ? (
+            <>
+              <section className="page-heading">
+                <div><div className="eyebrow"><span className="live-dot"></span> SYSTEM OVERVIEW <span className="muted">•</span> {lastUpdated}</div><h1>{greeting}, {user.first_name || user.name || user.username} <span>👋</span></h1><p>Here’s what’s happening with your printing environment today.</p></div>
+                <div className="heading-actions"><button className="button secondary" onClick={refresh}><Icon name="refresh" size={16} /> Refresh</button><button className="button primary" onClick={() => navigate('Reports')}><Icon name="download" size={16} /> Export report</button></div>
+              </section>
+              <Dashboard dashboardData={dashboardData} onViewJobs={() => navigate('Print Jobs')} />
+            </>
+          ) : <LiveSubPage active={active} query={query} setQuery={setQuery} printers={dashboardPrinters} user={user} apiConnected={apiConnected} onRefresh={refresh} refreshVersion={refreshVersion} onDownloadReport={handleReportDownload} onUpdateProfile={handleProfileUpdate} />}
         </div>
       </main>
     </div>
@@ -170,7 +255,7 @@ function LoginScreen({ onLogin }) {
   return <div className="auth-shell"><div className="login-card"><div className="login-brand"><div className="brand-mark"><Icon name="printer" size={21} /></div><div><strong>Print<span>Pulse</span></strong><small>MONITORING SYSTEM</small></div></div><div className="login-heading"><span className="eyebrow">ADMIN PORTAL</span><h1>Welcome back</h1><p>Sign in to monitor your printing environment.</p></div><form onSubmit={submit}><label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Enter username" autoComplete="username" required /></label><label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter password" autoComplete="current-password" required /></label>{error && <div className="login-error">{error}</div>}<button className="button primary login-button" disabled={submitting}>{submitting ? 'Signing in...' : 'Sign in to dashboard'}</button></form><small className="login-note">Administrator access only</small></div></div>
 }
 
-function Dashboard({ range, setRange, dashboardData, onViewJobs }) {
+function Dashboard({ dashboardData, onViewJobs }) {
   const summary = dashboardData?.summary || {}
   const dashboardJobs = dashboardData?.recent_jobs || []
   const dashboardAlerts = dashboardData?.alerts || []
@@ -193,9 +278,24 @@ function Dashboard({ range, setRange, dashboardData, onViewJobs }) {
 
     <PrintCostTotals costs={dashboardData?.print_costs} />
 
-    <section className="content-grid top-grid"><div className="card chart-card"><div className="card-header"><div><h2>Printing activity</h2><p>Number of pages printed over time</p></div><select value={range} onChange={(e) => setRange(e.target.value)}><option>Last 7 days</option><option>Last 30 days</option><option>This year</option></select></div><ActivityChart activity={dashboardData?.activity || []} /></div><div className="card paper-card"><div className="card-header"><div><h2>Paper usage</h2><p>Consumption by paper size</p></div><button className="more-button"><Icon name="more" size={18} /></button></div>{paperTotal > 0 ? <div className="donut-wrap"><div className="donut" style={{ background: `conic-gradient(${paperGradient})` }}><div className="donut-hole"><strong>{paperTotal.toLocaleString()}</strong><span>total sheets</span></div></div><div className="legend">{paperRows.map((row, index) => <Legend key={row.label} color={paperColors[index % paperColors.length]} label={row.name || row.label} value={row.value.toLocaleString()} percent={`${((row.value / paperTotal) * 100).toFixed(1)}%`} />)}</div></div> : <EmptyState text="No paper usage recorded." />}</div></section>
+    <section className="content-grid top-grid">
+      <div className="card chart-card">
+        <div className="card-header"><div><h2>Printing activity</h2><p>Pages printed in the last 7 days</p></div></div>
+        <ActivityChart activity={dashboardData?.activity || []} />
+      </div>
+      <div className="card paper-card">
+        <div className="card-header"><div><h2>Paper usage</h2><p>Consumption by paper size</p></div></div>
+        {paperTotal > 0 ? (
+          <div className="donut-wrap">
+            <div className="donut" style={{ background: `conic-gradient(${paperGradient})` }}><div className="donut-hole"><strong>{paperTotal.toLocaleString()}</strong><span>total sheets</span></div></div>
+            <div className="legend">{paperRows.map((row, index) => <Legend key={row.label} color={paperColors[index % paperColors.length]} label={row.name || row.label} value={row.value.toLocaleString()} percent={`${((row.value / paperTotal) * 100).toFixed(1)}%`} />)}</div>
+          </div>
+        ) : <EmptyState text="No paper usage recorded." />}
+      </div>
+    </section>
 
     <section className="content-grid lower-grid">
+      <div className="card alerts-card"><div className="card-header"><div><h2>System alerts</h2><p>Issues that need your attention</p></div><span className="alert-count">{dashboardAlerts.length}</span></div><div className="alert-list">{dashboardAlerts.length ? dashboardAlerts.map((alert) => <Alert key={alert.id} icon={alert.icon} tone={alert.tone} title={alert.title} detail={alert.detail} time={alert.time} />) : <EmptyState text="No active alerts." />}</div></div>
       <div className="card jobs-card">
         <div className="card-header">
           <div><h2>Recent print jobs</h2><p>Latest printing activity from all devices</p></div>
@@ -203,12 +303,11 @@ function Dashboard({ range, setRange, dashboardData, onViewJobs }) {
         </div>
         <PrintJobsTable jobs={dashboardJobs} emptyText="No recent print jobs." />
       </div>
-      <div className="card alerts-card"><div className="card-header"><div><h2>System alerts</h2><p>Issues that need your attention</p></div><span className="alert-count">{dashboardAlerts.length}</span></div><div className="alert-list">{dashboardAlerts.length ? dashboardAlerts.map((alert) => <Alert key={alert.id} icon={alert.icon} tone={alert.tone} title={alert.title} detail={alert.detail} time={alert.time} />) : <EmptyState text="No active alerts." />}</div><button className="view-alerts">View alert history <Icon name="chevron" size={14} /></button></div>
     </section>
   </>
 }
 
-function StatCard({ title, value, suffix, icon, tone }) { return <div className="stat-card"><div className={`stat-icon ${tone}`}><Icon name={icon} size={20} /></div><div className="stat-content"><div className="stat-label">{title}<button className="more-button"><Icon name="more" size={15} /></button></div><div className="stat-value">{value}<small>{suffix}</small></div></div></div> }
+function StatCard({ title, value, suffix, icon, tone }) { return <div className="stat-card"><div className={`stat-icon ${tone}`}><Icon name={icon} size={20} /></div><div className="stat-content"><div className="stat-label">{title}</div><div className="stat-value">{value}<small>{suffix}</small></div></div></div> }
 function Legend({ color, label, value, percent }) { return <div className="legend-row"><span className="legend-dot" style={{ background: color }}></span><span>{label}</span><b>{value}</b><small>{percent}</small></div> }
 function Alert({ icon, tone, title, detail, time }) { return <div className="alert-row"><div className={`alert-icon ${tone}`}><Icon name={icon} size={17} /></div><div className="alert-copy"><b>{title}</b><span>{detail}</span></div><small>{time}</small></div> }
 
@@ -242,40 +341,41 @@ function ConfirmPaperSize({ job, paperSizes, onConfirm }) {
   )
 }
 
+function JobCell({ label, className, children }) {
+  return <td role="cell" className={className}><span className="job-field-label" aria-hidden="true">{label}</span>{children}</td>
+}
+
 function PrintJobsTable({ jobs, emptyText, paperSizes, onConfirmPaperSize }) {
   if (!jobs.length) return <EmptyState text={emptyText} />
+  const columns = ['User', 'Printer', 'Pages', 'Paper size', ...(onConfirmPaperSize ? ['Price / page'] : []), 'Cost', 'Status', 'Time']
   return (
     <div className="table-wrap" role="region" aria-label="Print jobs" tabIndex={0}>
-      <table>
-        <thead>
-          <tr>
-            <th>USER</th>
-            <th>PRINTER</th>
-            <th>PAGES</th>
-            <th>PAPER SIZE</th>
-            {onConfirmPaperSize && <th>PRICE / PAGE</th>}
-            <th>COST</th>
-            <th>STATUS</th>
-            <th>TIME</th>
+      <table className="print-jobs-table" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
+            {columns.map((column) => <th key={column} scope="col" role="columnheader">{column}</th>)}
           </tr>
         </thead>
-        <tbody>
-          {jobs.map((job) => (
-            <tr key={job.id}>
-              <td><div className="user-cell"><div className={`avatar avatar-${job.color || 'blue'}`}>{job.initials}</div><b>{job.user}</b></div></td>
-              <td><div className="printer-cell"><Icon name="printer" size={15} />{job.printer}</div></td>
-              <td><b>{job.pages}</b></td>
-              <td>
-                {job.needs_paper_size && onConfirmPaperSize
-                  ? <ConfirmPaperSize job={job} paperSizes={paperSizes} onConfirm={onConfirmPaperSize} />
-                  : <span className="paper-pill">{job.paper_label || job.paper}</span>}
-              </td>
-              {onConfirmPaperSize && <td>{formatJobPrice(job.price_per_page, job.status)}</td>}
-              <td className="print-job-cost">{formatJobPrice(job.print_cost, job.status)}</td>
-              <td><span className={`status ${job.status.toLowerCase()}`}><i></i>{job.status}</span></td>
-              <td className="time-cell">{job.time}</td>
-            </tr>
-          ))}
+        <tbody role="rowgroup">
+          {jobs.map((job) => {
+            const needsConfirmation = job.needs_paper_size && onConfirmPaperSize
+            return (
+              <tr key={job.id} role="row">
+                <JobCell label="User" className="job-user"><div className="user-cell"><div className={`avatar avatar-${job.color || 'blue'}`} aria-hidden="true">{job.initials}</div><b>{job.user}</b></div></JobCell>
+                <JobCell label="Printer" className="job-printer"><div className="printer-cell"><Icon name="printer" size={15} /><span>{job.printer}</span></div></JobCell>
+                <JobCell label="Pages"><b>{job.pages}</b></JobCell>
+                <JobCell label="Paper size" className={needsConfirmation ? 'job-paper-confirmation' : undefined}>
+                  {needsConfirmation
+                    ? <ConfirmPaperSize job={job} paperSizes={paperSizes} onConfirm={onConfirmPaperSize} />
+                    : <span className="paper-pill">{job.paper_label || job.paper}</span>}
+                </JobCell>
+                {onConfirmPaperSize && <JobCell label="Price / page">{formatJobPrice(job.price_per_page, job.status)}</JobCell>}
+                <JobCell label="Cost" className="print-job-cost">{formatJobPrice(job.print_cost, job.status)}</JobCell>
+                <JobCell label="Status" className="job-status"><span className={`status ${job.status.toLowerCase()}`}><i></i>{job.status}</span></JobCell>
+                <JobCell label="Time" className="time-cell">{job.time}</JobCell>
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>
@@ -364,7 +464,25 @@ function LiveSubPage({ active, query, setQuery, printers: connectedPrinters, use
     }
   }
 
-  return <div className="subpage">{active !== 'Settings' && <div className="subpage-banner"><div><span className="eyebrow">MANAGEMENT</span><h2>{data.title}</h2><p>{data.desc}</p></div><div className="subpage-actions">{active === 'Printers' && <><button className="button secondary" onClick={handleSync} disabled={syncing}><Icon name="refresh" size={16} /> {syncing ? 'Checking...' : 'Refresh monitor inventory'}</button><button className="button primary" onClick={() => setShowAddPrinter(true)}><Icon name="plus" size={16} /> Add printer</button></>}{active === 'Reports' && <div className="report-date-filter"><label>From<input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} /></label><label>To<input type="date" value={endDate} min={startDate || undefined} onChange={(event) => setEndDate(event.target.value)} /></label><button className="button primary" onClick={() => onDownloadReport(startDate, endDate)}><Icon name="download" size={16} /> Download PDF</button></div>}</div></div>}
+  return <div className="subpage">
+    {active !== 'Settings' && (
+      <div className="subpage-banner">
+        <div><h1>{data.title}</h1><p>{data.desc}</p></div>
+        {active === 'Printers' && (
+          <div className="subpage-actions">
+            <button className="button secondary" onClick={handleSync} disabled={syncing}><Icon name="refresh" size={16} /> {syncing ? 'Checking...' : 'Refresh monitor inventory'}</button>
+            <button className="button primary" onClick={() => setShowAddPrinter(true)}><Icon name="plus" size={16} /> Add printer</button>
+          </div>
+        )}
+        {active === 'Reports' && (
+          <div className="report-date-filter">
+            <label>From<input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} /></label>
+            <label>To<input type="date" value={endDate} min={startDate || undefined} onChange={(event) => setEndDate(event.target.value)} /></label>
+            <button className="button primary" onClick={() => onDownloadReport(startDate, endDate)}><Icon name="download" size={16} /> Download PDF</button>
+          </div>
+        )}
+      </div>
+    )}
     {syncMessage && <div className="inline-message">{syncMessage}</div>}
     {active === 'Printers' && <div className="card jam-summary"><div><b>Paper jam history</b><span>Detected incidents per printer</span></div>{connectedPrinters.map((printer) => <div className="jam-count" key={printer.id || printer.name}><span>{printer.name}</span><strong>{printer.paper_jams ?? 0}</strong></div>)}</div>}
     {active === 'Printers' && <div className="printer-cards">{connectedPrinters.map((printer, index) => <div className="card printer-card" key={printer.id || printer.name}><div className="printer-top"><div className={`large-printer-icon ${printer.color || ['blue', 'purple', 'orange'][index % 3]}`}><Icon name="printer" size={25} /></div><button className="more-button"><Icon name="more" /></button></div><h3>{printer.name}</h3><p>{printer.location || 'Windows local printer'}</p><div className="printer-status"><span className={`status ${printer.status.toLowerCase()}`}><i></i>{printer.status}</span><span>{printer.connection_type || 'Windows Spooler'}</span></div><div className="level-row"><span>Paper level</span><b>{printer.level}%</b></div><div className="progress"><span className={printer.level < 20 ? 'low' : ''} style={{ width: `${printer.level}%` }}></span></div><div className="printer-stats"><span><b>{printer.jobs || 0}</b> jobs</span><span><b>{printer.pages || 0}</b> pages</span></div></div>)}</div>}
@@ -372,7 +490,7 @@ function LiveSubPage({ active, query, setQuery, printers: connectedPrinters, use
       <div className="card data-card">
         <div className="data-toolbar">
           <div><h3>Print job history</h3><p>Confirm the size for jobs marked Unknown or Long / Legal (unconfirmed).</p></div>
-          <input className="module-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search user or printer..." />
+          <input className="module-search" type="search" aria-label="Filter jobs by user or printer" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search user or printer..." />
         </div>
         <PrintJobsTable jobs={jobHistory.results} paperSizes={jobHistory.paper_sizes} onConfirmPaperSize={handleConfirmPaperSize} emptyText="No print jobs found." />
       </div>
@@ -418,7 +536,7 @@ function ProfileSettings({ user, apiConnected, onSave, onSavePrices }) {
 
   return (
     <div className="settings-page">
-      <div className="settings-intro"><div><span className="eyebrow">PREFERENCES & ACCESS</span><h2>Settings</h2><p>Manage your account details and administrative tools.</p></div><div className="settings-user-chip"><span className="settings-avatar avatar-teal">{user.username.slice(0, 2).toUpperCase()}</span><span><b>{user.name}</b><small>Administrator</small></span></div></div>
+      <div className="settings-intro"><div><h1>Settings</h1><p>Manage your account details and administrative tools.</p></div><div className="settings-user-chip"><span className="settings-avatar avatar-teal">{user.username.slice(0, 2).toUpperCase()}</span><span><b>{user.name}</b><small>Administrator</small></span></div></div>
       <div className="settings-tabs" role="tablist" aria-label="Settings sections">
         {['My profile', 'Print pricing', 'Admin Office'].map((label) => (
           <button key={label} type="button" role="tab" aria-selected={section === label} className={section === label ? 'active' : ''} onClick={() => setSection(label)}>{label}</button>
@@ -453,13 +571,27 @@ function ActivityChart({ activity }) {
 
   const points = activity.map((item, index) => {
     const x = activity.length === 1 ? 350 : (index / (activity.length - 1)) * 700
-    const y = 210 - (item.pages / maxPages) * 180
+    const y = 200 - (item.pages / maxPages) * 200
     return [x, y]
   })
   const line = points.map(([x, y], index) => `${index ? 'L' : 'M'}${x},${y}`).join(' ')
-  const area = `${line} L700,230 L0,230 Z`
+  const area = `${line} L700,200 L0,200 Z`
+  const description = activity.map(({ day, pages }) => `${day}: ${pages.toLocaleString()} pages`).join(', ')
 
-  return <div className="chart-area"><div className="y-axis"><span>{maxPages.toLocaleString()}</span><span>{Math.round(maxPages * .75).toLocaleString()}</span><span>{Math.round(maxPages * .5).toLocaleString()}</span><span>{Math.round(maxPages * .25).toLocaleString()}</span><span>0</span></div><div className="chart-body"><div className="chart-gridlines"><i></i><i></i><i></i><i></i><i></i></div><svg className="line-chart" viewBox="0 0 700 230" preserveAspectRatio="none"><defs><linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#4767f5" stopOpacity=".22" /><stop offset="100%" stopColor="#4767f5" stopOpacity="0" /></linearGradient></defs><path d={area} fill="url(#areaFill)" /><path d={line} fill="none" stroke="#4767f5" strokeWidth="3" strokeLinecap="round" /></svg><div className="x-axis">{activity.map((item) => <span key={item.day}>{item.day}</span>)}</div></div></div>
+  return (
+    <div className="chart-area" role="img" aria-label={description}>
+      <div className="y-axis">{[1, .75, .5, .25, 0].map((step) => <span key={step}>{Math.round(maxPages * step).toLocaleString()}</span>)}</div>
+      <div className="chart-body">
+        <div className="chart-gridlines"><i></i><i></i><i></i><i></i><i></i></div>
+        <svg className="line-chart" viewBox="0 0 700 200" preserveAspectRatio="none">
+          <defs><linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#4767f5" stopOpacity=".22" /><stop offset="100%" stopColor="#4767f5" stopOpacity="0" /></linearGradient></defs>
+          <path d={area} fill="url(#areaFill)" />
+          <path d={line} fill="none" stroke="#4767f5" strokeWidth="2.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+        </svg>
+        <div className="x-axis">{activity.map((item) => <span key={item.day}>{item.day}</span>)}</div>
+      </div>
+    </div>
+  )
 }
 
 function SubPage({ active, query, setQuery, printers: connectedPrinters }) { const pageData = { Printers: { title: 'Printers', desc: 'Monitor and manage all connected printers.' }, 'Print Jobs': { title: 'Print jobs', desc: 'Review every printing activity across your workspace.' }, 'Paper Usage': { title: 'Paper usage', desc: 'Track consumption by paper size and printer.' }, Reports: { title: 'Reports', desc: 'Generate daily and monthly printing reports.' }, Settings: { title: 'Settings', desc: 'Configure your workspace and monitoring preferences.' } }; const data = pageData[active]; return <div className="subpage"><div className="subpage-banner"><div><span className="eyebrow">MANAGEMENT</span><h2>{data.title}</h2><p>{data.desc}</p></div><button className="button primary"><Icon name="plus" size={16} /> {active === 'Printers' ? 'Add printer' : 'Create report'}</button></div>{active === 'Printers' ? <div className="printer-cards">{connectedPrinters.map((printer) => <div className="card printer-card" key={printer.name}><div className="printer-top"><div className={`large-printer-icon ${printer.color || 'blue'}`}><Icon name="printer" size={25} /></div><button className="more-button"><Icon name="more" /></button></div><h3>{printer.name}</h3><p>{printer.location}</p><div className="printer-status"><span className={`status ${printer.status.toLowerCase()}`}><i></i>{printer.status}</span><span>Last checked 2 min ago</span></div><div className="level-row"><span>Paper level</span><b>{printer.level}%</b></div><div className="progress"><span className={printer.level < 20 ? 'low' : ''} style={{ width: `${printer.level}%` }}></span></div><div className="printer-stats"><span><b>{printer.jobs}</b> jobs</span><span><b>{printer.pages}</b> pages</span></div></div>)}</div> : <div className="card placeholder-card"><div className="placeholder-icon"><Icon name={active === 'Reports' ? 'chart' : active === 'Paper Usage' ? 'paper' : active === 'Settings' ? 'settings' : 'file'} size={28} /></div><h3>{active} module ready</h3><p>Connect this view to the Django API to load live {active.toLowerCase()} data. The dashboard is already structured for your capstone workflow.</p>{active === 'Print Jobs' && <input className="module-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter jobs..." />}</div>}</div> }
